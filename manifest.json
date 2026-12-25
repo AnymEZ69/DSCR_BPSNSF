@@ -1,0 +1,7 @@
+{
+  "name": "Age Bypass",
+  "description": "Contourne le blocage NSFW/iOS : force nsfwAllowed et spoof la plateforme en Android.",
+  "authors": [{ "name": "Venice" }],
+  "main": "index.js",
+  "hash": "2"
+}
