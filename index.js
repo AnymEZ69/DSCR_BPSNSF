@@ -16,7 +16,6 @@
     function applyPatch() {
         if (unpatchs.patch) return;
         const list = [];
-
         const UserStore = vendetta.metro.findByStoreName("UserStore");
         if (!UserStore) { log("UserStore introuvable"); return; }
 
@@ -46,7 +45,6 @@
                 return res;
             }));
         }
-
         unpatchs.patch = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
 
@@ -69,6 +67,7 @@
         if (unpatchs.spoof) return;
         const list = [];
 
+        // 1. en-têtes envoyés au serveur
         const sp = vendetta.metro.findByProps("getSuperProperties");
         if (sp) list.push(vendetta.patcher.after("getSuperProperties", sp, (a, p) => spoofProps(p)));
 
@@ -82,7 +81,29 @@
             }));
         }
 
-        if (!list.length) { log("aucun module super-properties"); return; }
+        // 2. constantes de plateforme lues par l'UI (c'est ça qui affiche le cadenas)
+        let constants = 0;
+        let mods = [];
+        try { mods = vendetta.metro.findByPropsAll("IS_IOS") || []; } catch { mods = []; }
+        mods.filter(Boolean).forEach((m) => {
+            if (typeof m.IS_IOS !== "boolean") return;
+            constants++;
+            const prev = { IS_IOS: m.IS_IOS, IS_ANDROID: m.IS_ANDROID };
+            try { m.IS_IOS = false; m.IS_ANDROID = true; } catch {}
+            list.push(() => { try { Object.assign(m, prev); } catch {} });
+        });
+
+        // 3. fonctions qui renvoient la plateforme
+        ["getPlatform", "getDevicePlatform"].forEach((fn) => {
+            let found = [];
+            try { found = vendetta.metro.findByPropsAll(fn) || []; } catch { found = []; }
+            found.filter(Boolean).forEach((m) => {
+                if (typeof m[fn] !== "function") return;
+                list.push(vendetta.patcher.after(fn, m, () => "android"));
+            });
+        });
+
+        log("spoof: " + list.length + " cibles, dont " + constants + " constante(s)");
         unpatchs.spoof = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
 
@@ -108,8 +129,6 @@
         const s = vendetta.storage.useProxy(storage);
         return h(RN.ScrollView, { style: { flex: 1, padding: 16 } },
             h(RN.Text, { style: { color: "white", fontSize: 20, fontWeight: "700", marginBottom: 4 } }, "Age Bypass"),
-            h(RN.Text, { style: { color: "#aaa", fontSize: 13, marginBottom: 16 } },
-                "Patch = affichage local. Spoof = le serveur te voit comme Android."),
             row("Forcer nsfwAllowed", s.patch, (v) => { s.patch = v; v ? applyPatch() : removePatch(); }),
             row("Spoof plateforme Android", s.spoof, (v) => { s.spoof = v; v ? applySpoof() : removeSpoof(); })
         );
