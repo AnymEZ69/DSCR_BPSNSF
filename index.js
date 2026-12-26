@@ -118,7 +118,10 @@
                     const e = args[0];
                     if (!e || e.type !== "CHANNEL_SELECT" || !e.channelId) return;
                     const cid = e.channelId;
-                    setTimeout(() => { try { MA.fetchMessages({ channelId: cid }); } catch {} }, 600);
+                    setTimeout(() => {
+                        try { MA.fetchMessages({ channelId: cid }); vendetta.ui.toasts.showToast("fetch ok"); }
+                        catch (err) { vendetta.ui.toasts.showToast("fetch ko"); }
+                    }, 600);
                 } catch {}
             }));
         }
@@ -182,7 +185,15 @@
             const prevOS = Platform.OS;
             try { Platform.OS = "android"; diag.plat++; } catch {}
             const prevSelect = Platform.select;
-            try { Platform.select = (o) => (o && (o.android !== undefined ? o.android : o.default)); } catch {}
+            try {
+                Platform.select = (o) => {
+                    if (!o) return o;
+                    if (o.android !== undefined) return o.android;
+                    if (o.native !== undefined) return o.native;
+                    if (o.default !== undefined) return o.default;
+                    return o.ios;
+                };
+            } catch {}
             list.push(() => { try { Platform.OS = prevOS; Platform.select = prevSelect; } catch {} });
         }
 
