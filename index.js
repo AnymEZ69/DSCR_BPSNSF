@@ -5,6 +5,7 @@
 
     const unpatchs = { patch: null, spoof: null };
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
+    const all = (prop) => { try { return (vendetta.metro.findByPropsAll(prop) || []).filter(Boolean); } catch { return []; } };
 
     function forceFlag(args, user) {
         if (!user) return user;
@@ -45,6 +46,7 @@
                 return res;
             }));
         }
+        log("patch: " + list.length + " cible(s)");
         unpatchs.patch = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
 
@@ -55,11 +57,7 @@
 
     function spoofProps(props) {
         if (!props || typeof props !== "object") return props;
-        try {
-            props.os = "Android";
-            props.os_version = "34";
-            props.browser = "Discord Android";
-        } catch {}
+        try { props.os = "Android"; props.os_version = "34"; props.browser = "Discord Android"; } catch {}
         return props;
     }
 
@@ -67,43 +65,48 @@
         if (unpatchs.spoof) return;
         const list = [];
 
-        // 1. en-têtes envoyés au serveur
+        // en-têtes serveur
         const sp = vendetta.metro.findByProps("getSuperProperties");
         if (sp) list.push(vendetta.patcher.after("getSuperProperties", sp, (a, p) => spoofProps(p)));
 
         const sp64 = vendetta.metro.findByProps("getSuperPropertiesBase64");
-        if (sp64) {
-            list.push(vendetta.patcher.after("getSuperPropertiesBase64", sp64, (a, b64) => {
-                try {
-                    if (typeof atob !== "function" || typeof btoa !== "function") return b64;
-                    return btoa(JSON.stringify(spoofProps(JSON.parse(atob(b64)))));
-                } catch { return b64; }
-            }));
-        }
+        if (sp64) list.push(vendetta.patcher.after("getSuperPropertiesBase64", sp64, (a, b64) => {
+            try {
+                if (typeof atob !== "function" || typeof btoa !== "function") return b64;
+                return btoa(JSON.stringify(spoofProps(JSON.parse(atob(b64)))));
+            } catch { return b64; }
+        }));
 
-        // 2. constantes de plateforme lues par l'UI (c'est ça qui affiche le cadenas)
-        let constants = 0;
-        let mods = [];
-        try { mods = vendetta.metro.findByPropsAll("IS_IOS") || []; } catch { mods = []; }
-        mods.filter(Boolean).forEach((m) => {
+        // constantes de plateforme
+        let n = 0;
+        all("IS_IOS").forEach((m) => {
             if (typeof m.IS_IOS !== "boolean") return;
-            constants++;
+            n++;
             const prev = { IS_IOS: m.IS_IOS, IS_ANDROID: m.IS_ANDROID };
             try { m.IS_IOS = false; m.IS_ANDROID = true; } catch {}
             list.push(() => { try { Object.assign(m, prev); } catch {} });
         });
 
-        // 3. fonctions qui renvoient la plateforme
-        ["getPlatform", "getDevicePlatform"].forEach((fn) => {
-            let found = [];
-            try { found = vendetta.metro.findByPropsAll(fn) || []; } catch { found = []; }
-            found.filter(Boolean).forEach((m) => {
-                if (typeof m[fn] !== "function") return;
-                list.push(vendetta.patcher.after(fn, m, () => "android"));
+        // React Native Platform
+        const Platform = vendetta.metro.common.ReactNative.Platform;
+        if (Platform) {
+            const prevOS = Platform.OS;
+            try { Platform.OS = "android"; n++; } catch {}
+            const prevSelect = Platform.select;
+            try {
+                Platform.select = (o) => (o && (o.android !== undefined ? o.android : o.default));
+            } catch {}
+            list.push(() => { try { Platform.OS = prevOS; Platform.select = prevSelect; } catch {} });
+        }
+
+        // fonctions plateforme
+        ["getPlatform", "getDevicePlatform", "getPlatformName"].forEach((fn) => {
+            all(fn).forEach((m) => {
+                if (typeof m[fn] === "function") list.push(vendetta.patcher.after(fn, m, () => "android"));
             });
         });
 
-        log("spoof: " + list.length + " cibles, dont " + constants + " constante(s)");
+        log("spoof: " + list.length + " cible(s), " + n + " plateforme(s)");
         unpatchs.spoof = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
 
@@ -117,9 +120,7 @@
     const h = React.createElement;
 
     function row(label, value, onChange) {
-        return h(RN.View, {
-            style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 12 }
-        },
+        return h(RN.View, { style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 12 } },
             h(RN.Text, { style: { color: "white", flex: 1, fontSize: 15 } }, label),
             h(RN.Switch, { value: !!value, onValueChange: onChange })
         );
