@@ -9,7 +9,46 @@
     const originals = new Map();
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
     const all = (prop) => { try { return (vendetta.metro.findByPropsAll(prop) || []).filter(Boolean); } catch { return []; } };
-
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    function utf8Bytes(s) {
+        const o = [];
+        for (let i = 0; i < s.length; i++) {
+            let c = s.charCodeAt(i);
+            if (c < 0x80) o.push(c);
+            else if (c < 0x800) o.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+            else if (c < 0xd800 || c >= 0xe000) o.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+            else { i++; c = 0x10000 + (((c & 0x3ff) << 10) | (s.charCodeAt(i) & 0x3ff)); o.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63)); }
+        }
+        return o;
+    }
+    function b64enc(s) {
+        const b = utf8Bytes(s);
+        let out = "";
+        for (let i = 0; i < b.length; i += 3) {
+            const n = (b[i] << 16) | ((b[i + 1] || 0) << 8) | (b[i + 2] || 0);
+            out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + (i + 1 < b.length ? B64[(n >> 6) & 63] : "=") + (i + 2 < b.length ? B64[n & 63] : "=");
+        }
+        return out;
+    }
+    function b64dec(s) {
+        const clean = s.replace(/[^A-Za-z0-9+/]/g, "");
+        const bytes = [];
+        for (let i = 0; i < clean.length; i += 4) {
+            const n = (B64.indexOf(clean[i]) << 18) | (B64.indexOf(clean[i + 1]) << 12) | ((B64.indexOf(clean[i + 2]) & 63) << 6) | (B64.indexOf(clean[i + 3]) & 63);
+            bytes.push((n >> 16) & 255);
+            if (clean[i + 2] !== undefined) bytes.push((n >> 8) & 255);
+            if (clean[i + 3] !== undefined) bytes.push(n & 255);
+        }
+        let out = "", i = 0;
+        while (i < bytes.length) {
+            const c = bytes[i++];
+            if (c < 0x80) out += String.fromCharCode(c);
+            else if (c < 0xe0) out += String.fromCharCode(((c & 31) << 6) | (bytes[i++] & 63));
+            else if (c < 0xf0) out += String.fromCharCode(((c & 15) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63));
+            else { const cp = ((c & 7) << 18) | ((bytes[i++] & 63) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63); out += String.fromCodePoint(cp); }
+        }
+        return out;
+    }
     function diagLine() {
         return "patch " + diag.patch + " · objets " + diag.guild + " · spoof " + diag.spoof + " · plat " + diag.plat;
     }
@@ -118,10 +157,12 @@
                     const e = args[0];
                     if (!e || e.type !== "CHANNEL_SELECT" || !e.channelId) return;
                     const cid = e.channelId;
-                    setTimeout(() => {
-                        try { MA.fetchMessages({ channelId: cid }); vendetta.ui.toasts.showToast("fetch ok"); }
-                        catch (err) { vendetta.ui.toasts.showToast("fetch ko"); }
-                    }, 600);
+                    let tries = 0;
+                    const tick = setInterval(() => {
+                        tries++;
+                        try { MA.fetchMessages({ channelId: cid }); } catch {}
+                        if (tries >= 4) { clearInterval(tick); try { vendetta.ui.toasts.showToast("fetch x" + tries); } catch {} }
+                    }, 1200);
                 } catch {}
             }));
         }
@@ -166,10 +207,7 @@
 
         const sp64 = vendetta.metro.findByProps("getSuperPropertiesBase64");
         if (sp64) list.push(vendetta.patcher.after("getSuperPropertiesBase64", sp64, (a, b64) => {
-            try {
-                if (typeof atob !== "function" || typeof btoa !== "function") return b64;
-                return btoa(JSON.stringify(spoofProps(JSON.parse(atob(b64)))));
-            } catch { return b64; }
+            try { return b64enc(JSON.stringify(spoofProps(JSON.parse(b64dec(b64))))); } catch { return b64; }
         }));
 
         all("IS_IOS").forEach((m) => {
