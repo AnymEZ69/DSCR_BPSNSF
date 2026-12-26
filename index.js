@@ -5,8 +5,39 @@
     if (storage.guild === undefined) storage.guild = true;
 
     const unpatchs = { patch: null, spoof: null, guild: null };
+    const diag = { patch: 0, guild: 0, spoof: 0, plat: 0, names: [] };
+    const originals = new Map();
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
     const all = (prop) => { try { return (vendetta.metro.findByPropsAll(prop) || []).filter(Boolean); } catch { return []; } };
+
+    function diagLine() {
+        return "patch " + diag.patch + " · objets " + diag.guild + " · spoof " + diag.spoof + " · plat " + diag.plat;
+    }
+
+    function setProp(o, k, v) {
+        try { o[k] = v; } catch {}
+        if (o[k] !== v) {
+            try { Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: true }); } catch {}
+        }
+    }
+
+    function relax(o) {
+        if (!o || typeof o !== "object" || !o.id) return o;
+        const hasN = "nsfw" in o;
+        const hasL = "nsfwLevel" in o;
+        if (!hasN && !hasL) return o;
+        if (o.nsfw === false && (!hasL || o.nsfwLevel === 0)) return o;
+        if (!originals.has(o)) originals.set(o, { nsfw: o.nsfw, nsfwLevel: o.nsfwLevel, hasN: hasN, hasL: hasL });
+        if (hasN) setProp(o, "nsfw", false);
+        if (hasL) setProp(o, "nsfwLevel", 0);
+        return o;
+    }
+
+    function relaxAll(map) {
+        if (!map) return map;
+        for (const k in map) relax(map[k]);
+        return map;
+    }
 
     function forceFlag(args, user) {
         if (!user) return user;
@@ -39,7 +70,7 @@
                 return res;
             }));
         }
-        log("patch: " + list.length);
+        diag.patch = list.length;
         unpatchs.patch = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
 
@@ -48,46 +79,46 @@
         unpatchs.patch = null;
     }
 
-    const copies = new Map();
-
-    function disarm(g) {
-        if (!g || !g.id) return g;
-        if (!g.nsfw && !g.nsfwLevel) return g;
-        let c = copies.get(g.id);
-        if (!c) {
-            try { c = Object.create(Object.getPrototypeOf(g) || Object.prototype); } catch { c = {}; }
-            copies.set(g.id, c);
-        }
-        try { Object.assign(c, g); } catch {}
-        c.nsfw = false;
-        c.nsfwLevel = 0;
-        return c;
-    }
-
     function applyGuild() {
         if (unpatchs.guild) return;
         const list = [];
+
         const GuildStore = vendetta.metro.findByStoreName("GuildStore");
-        if (!GuildStore) { log("GuildStore introuvable"); return; }
-
-        list.push(vendetta.patcher.after("getGuild", GuildStore, (a, g) => disarm(g)));
-        if (typeof GuildStore.getGuilds === "function") {
-            list.push(vendetta.patcher.after("getGuilds", GuildStore, (a, gs) => {
-                if (!gs) return gs;
-                const out = {};
-                for (const k in gs) out[k] = disarm(gs[k]);
-                return out;
-            }));
+        if (GuildStore) {
+            if (typeof GuildStore.getGuild === "function")
+                list.push(vendetta.patcher.after("getGuild", GuildStore, (a, g) => relax(g)));
+            if (typeof GuildStore.getGuilds === "function")
+                list.push(vendetta.patcher.after("getGuilds", GuildStore, (a, gs) => relaxAll(gs)));
         }
-        log("guild: " + list.length);
 
-        const i18n = vendetta.metro.findByProps("Messages");
-        if (i18n && i18n.Messages) {
-            try {
-                const keys = Object.keys(i18n.Messages).filter((k) => /AGE_RESTRICT|NSFW/i.test(k));
-                log("i18n: " + keys.slice(0, 25).join(" | "));
-            } catch {}
-        }
+        ["ChannelStore", "GuildChannelStore"].forEach((name) => {
+            const store = vendetta.metro.findByStoreName(name);
+            if (!store) return;
+            ["getChannel", "getBasicChannel"].forEach((fn) => {
+                if (typeof store[fn] === "function")
+                    list.push(vendetta.patcher.after(fn, store, (a, c) => relax(c)));
+            });
+            ["getChannels", "getChannelsAndCategories"].forEach((fn) => {
+                if (typeof store[fn] === "function")
+                    list.push(vendetta.patcher.after(fn, store, (a, cs) => {
+                        if (Array.isArray(cs)) cs.forEach((x) => { if (x && x.channel) relax(x.channel); else relax(x); });
+                        else relaxAll(cs);
+                        return cs;
+                    }));
+            });
+        });
+
+        diag.guild = list.length;
+
+        try {
+            vendetta.metro.findAll((exp) => {
+                const c = exp && (exp.default !== undefined ? exp.default : exp);
+                const n = c && (c.displayName || c.name);
+                if (typeof n === "string" && /age|nsfw|restrict/i.test(n) && diag.names.indexOf(n) === -1)
+                    diag.names.push(n);
+                return false;
+            });
+        } catch (e) { log("scan: " + e); }
 
         unpatchs.guild = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
@@ -95,7 +126,13 @@
     function removeGuild() {
         if (unpatchs.guild) unpatchs.guild();
         unpatchs.guild = null;
-        copies.clear();
+        originals.forEach((v, o) => {
+            try {
+                if (v.hasN) setProp(o, "nsfw", v.nsfw);
+                if (v.hasL) setProp(o, "nsfwLevel", v.nsfwLevel);
+            } catch {}
+        });
+        originals.clear();
     }
 
     function spoofProps(props) {
@@ -119,10 +156,9 @@
             } catch { return b64; }
         }));
 
-        let n = 0;
         all("IS_IOS").forEach((m) => {
             if (typeof m.IS_IOS !== "boolean") return;
-            n++;
+            diag.plat++;
             const prev = { IS_IOS: m.IS_IOS, IS_ANDROID: m.IS_ANDROID };
             try { m.IS_IOS = false; m.IS_ANDROID = true; } catch {}
             list.push(() => { try { Object.assign(m, prev); } catch {} });
@@ -131,7 +167,7 @@
         const Platform = vendetta.metro.common.ReactNative.Platform;
         if (Platform) {
             const prevOS = Platform.OS;
-            try { Platform.OS = "android"; n++; } catch {}
+            try { Platform.OS = "android"; diag.plat++; } catch {}
             const prevSelect = Platform.select;
             try { Platform.select = (o) => (o && (o.android !== undefined ? o.android : o.default)); } catch {}
             list.push(() => { try { Platform.OS = prevOS; Platform.select = prevSelect; } catch {} });
@@ -143,7 +179,7 @@
             });
         });
 
-        log("spoof: " + list.length + " / plateforme: " + n);
+        diag.spoof = list.length;
         unpatchs.spoof = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
 
@@ -167,9 +203,11 @@
         const s = vendetta.storage.useProxy(storage);
         return h(RN.ScrollView, { style: { flex: 1, padding: 16 } },
             h(RN.Text, { style: { color: "white", fontSize: 20, fontWeight: "700", marginBottom: 4 } }, "Age Bypass"),
+            h(RN.Text, { style: { color: "#4ade80", fontSize: 12, marginBottom: 10 } }, diagLine()),
+            h(RN.Text, { style: { color: "#aaa", fontSize: 11, marginBottom: 16 } }, diag.names.join(" · ") || "aucun nom trouvé"),
             row("Forcer nsfwAllowed", s.patch, (v) => { s.patch = v; v ? applyPatch() : removePatch(); }),
             row("Spoof plateforme Android", s.spoof, (v) => { s.spoof = v; v ? applySpoof() : removeSpoof(); }),
-            row("Déguiser les serveurs NSFW", s.guild, (v) => { s.guild = v; v ? applyGuild() : removeGuild(); })
+            row("Déguiser serveurs + salons", s.guild, (v) => { s.guild = v; v ? applyGuild() : removeGuild(); })
         );
     };
 
@@ -178,7 +216,7 @@
             try { if (storage.patch) applyPatch(); } catch (e) { log("patch: " + e); }
             try { if (storage.spoof) applySpoof(); } catch (e) { log("spoof: " + e); }
             try { if (storage.guild) applyGuild(); } catch (e) { log("guild: " + e); }
-            try { vendetta.ui.toasts.showToast("Age Bypass actif"); } catch {}
+            try { vendetta.ui.toasts.showToast("AgeBypass " + diagLine()); } catch {}
         },
         onUnload() { removePatch(); removeSpoof(); removeGuild(); },
         settings: Settings
