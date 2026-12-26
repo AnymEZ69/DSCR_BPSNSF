@@ -109,6 +109,19 @@
         });
 
         diag.guild = list.length;
+        
+        const MA = vendetta.metro.findByProps("fetchMessages");
+        const fd2 = vendetta.metro.common.FluxDispatcher;
+        if (MA && fd2 && typeof MA.fetchMessages === "function") {
+            list.push(vendetta.patcher.after("dispatch", fd2, (args) => {
+                try {
+                    const e = args[0];
+                    if (!e || e.type !== "CHANNEL_SELECT" || !e.channelId) return;
+                    const cid = e.channelId;
+                    setTimeout(() => { try { MA.fetchMessages({ channelId: cid }); } catch {} }, 600);
+                } catch {}
+            }));
+        }
 
         try {
             vendetta.metro.findAll((exp) => {
