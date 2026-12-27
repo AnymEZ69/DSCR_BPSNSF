@@ -104,6 +104,30 @@
         return c;
     }
 
+    function loadHistory(cid, rounds) {
+        const MS2 = vendetta.metro.findByStoreName("MessageStore");
+        const MA = vendetta.metro.findByProps("fetchMessages");
+        if (!MA || typeof MA.fetchMessages !== "function") return;
+        let n = 0;
+        const step = () => {
+            n++;
+            let oldest = null;
+            try {
+                const rec = MS2 && MS2.getMessages(cid);
+                const arr = rec && rec.messages;
+                const list = arr && (typeof arr.toArray === "function" ? arr.toArray() : (Array.isArray(arr) ? arr : []));
+                if (list && list.length) oldest = list[0];
+            } catch {}
+            try {
+                if (oldest && oldest.id) MA.fetchMessages({ channelId: cid, before: oldest.id, limit: 50 });
+                else MA.fetchMessages({ channelId: cid, limit: 50 });
+            } catch {}
+            if (n < rounds) setTimeout(step, 900);
+            else { try { vendetta.ui.toasts.showToast("hist x" + n); } catch {} }
+        };
+        setTimeout(step, 800);
+    }
+
     function forceFlag(args, user) {
         if (!user) return user;
         try { user.nsfwAllowed = true; } catch {}
@@ -177,20 +201,13 @@
         if (MS && typeof MS.getMessages === "function")
             list.push(vendetta.patcher.after("getMessages", MS, (a, res) => forceReady(res)));
 
-        const MA = vendetta.metro.findByProps("fetchMessages");
         const fd2 = vendetta.metro.common.FluxDispatcher;
-        if (MA && fd2 && typeof MA.fetchMessages === "function") {
+        if (fd2) {
             list.push(vendetta.patcher.after("dispatch", fd2, (args) => {
                 try {
                     const e = args[0];
                     if (!e || e.type !== "CHANNEL_SELECT" || !e.channelId) return;
-                    const cid = e.channelId;
-                    let tries = 0;
-                    const tick = setInterval(() => {
-                        tries++;
-                        try { MA.fetchMessages({ channelId: cid }); } catch {}
-                        if (tries >= 4) { clearInterval(tick); try { vendetta.ui.toasts.showToast("fetch x" + tries); } catch {} }
-                    }, 1200);
+                    loadHistory(e.channelId, 6);
                 } catch {}
             }));
         }
