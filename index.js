@@ -154,18 +154,50 @@
             await new Promise((r) => setTimeout(r, n === 0 ? 900 : 1100));
             const before = oldestId(MS2, cid);
             let got = 0;
+            let why = "";
             try {
                 const base = apiBase();
                 const token = getToken();
-                if (base && token) {
-                    const url = base + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
-                    const res = await fetch(url, {
-                        headers: {
-                            Authorization: token,
-                            "X-Super-Properties": spHeader() || "",
-                            "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
-                            Accept: "*/*"
-                        }
+                if (!base) throw new Error("no-base");
+                if (!token) throw new Error("no-token");
+                const url = base + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
+                const res = await fetch(url, {
+                    headers: {
+                        Authorization: token,
+                        "X-Super-Properties": spHeader() || "",
+                        "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
+                        Accept: "*/*"
+                    }
+                });
+                if (!res.ok) throw new Error("http" + res.status);
+                const data = await res.json();
+                if (Array.isArray(data)) {
+                    got = data.length;
+                    if (got && fd) {
+                        data.sort(cmpId);
+                        fd.dispatch({
+                            type: "LOAD_MESSAGES_SUCCESS",
+                            channelId: cid,
+                            messages: data,
+                            isBefore: true,
+                            isAfter: false,
+                            hasMoreBefore: got >= 50,
+                            hasMoreAfter: false,
+                            limit: 50,
+                            jump: null
+                        });
+                    }
+                } else why = "notarray";
+            } catch (e) {
+                why = String((e && e.message) || e);
+                log("raw: " + why);
+                const MA = vendetta.metro.findByProps("fetchMessages");
+                try { if (MA && MA.fetchMessages) MA.fetchMessages({ channelId: cid, ...(before ? { before: before } : {}) }); } catch {}
+            }
+            try { vendetta.ui.toasts.showToast("hist " + n + " " + got + " " + why); } catch {}
+            if (got > 0 && got < 50) break;
+        }
+    }
                     });
                     if (!res.ok) throw new Error("http " + res.status);
                     const data = await res.json();
