@@ -5,7 +5,7 @@
     if (storage.guild === undefined) storage.guild = true;
 
     const unpatchs = { patch: null, spoof: null, guild: null };
-    const diag = { patch: 0, guild: 0, spoof: 0, plat: 0, names: [] };
+    const diag = { patch: 0, guild: 0, spoof: 0, plat: 0, hdr: 0, names: [] };
     const originals = new Map();
     const copies = new Map();
     const readyCopies = new WeakMap();
@@ -54,7 +54,7 @@
     }
 
     function diagLine() {
-        return "patch " + diag.patch + " · objets " + diag.guild + " · spoof " + diag.spoof + " · plat " + diag.plat;
+        return "patch " + diag.patch + " · objets " + diag.guild + " · spoof " + diag.spoof + " · plat " + diag.plat + " · hdr " + diag.hdr;
     }
 
     function setProp(o, k, v) {
@@ -122,8 +122,7 @@
                 if (oldest && oldest.id) MA.fetchMessages({ channelId: cid, before: oldest.id, limit: 50 });
                 else MA.fetchMessages({ channelId: cid, limit: 50 });
             } catch {}
-            if (n < rounds) setTimeout(step, 900);
-            else { try { vendetta.ui.toasts.showToast("hist x" + n); } catch {} }
+            if (n < rounds) setTimeout(step, 1000);
         };
         setTimeout(step, 800);
     }
@@ -207,7 +206,7 @@
                 try {
                     const e = args[0];
                     if (!e || e.type !== "CHANNEL_SELECT" || !e.channelId) return;
-                    loadHistory(e.channelId, 6);
+                    loadHistory(e.channelId, 8);
                 } catch {}
             }));
         }
@@ -246,6 +245,59 @@
         return props;
     }
 
+    function patchB64(b64) {
+        try { return b64enc(JSON.stringify(spoofProps(JSON.parse(b64dec(b64))))); } catch { return b64; }
+    }
+
+    function fixUa(ua) {
+        return typeof ua === "string" ? ua.replace(/iOS/g, "Android").replace(/iPhone|iPad/g, "Pixel") : ua;
+    }
+
+    let origFetch = null;
+    let origSetHeader = null;
+
+    function installNet() {
+        try {
+            if (!origFetch && typeof global.fetch === "function") {
+                origFetch = global.fetch;
+                global.fetch = function (input, init) {
+                    try {
+                        if (init && init.headers) {
+                            const hd = init.headers;
+                            const isH = typeof hd.get === "function";
+                            const get = (k) => (isH ? hd.get(k) : hd[k]);
+                            const set = (k, v) => { if (isH) hd.set(k, v); else hd[k] = v; };
+                            const sp = get("X-Super-Properties");
+                            if (sp) { set("X-Super-Properties", patchB64(sp)); diag.hdr++; }
+                            const ua = get("User-Agent");
+                            if (ua) set("User-Agent", fixUa(ua));
+                        }
+                    } catch {}
+                    return origFetch.apply(this, arguments);
+                };
+            }
+        } catch {}
+
+        try {
+            if (!origSetHeader && typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype.setRequestHeader) {
+                origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+                XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+                    try {
+                        const kk = String(k).toLowerCase();
+                        if (kk === "x-super-properties") { v = patchB64(v); diag.hdr++; }
+                        if (kk === "user-agent") v = fixUa(v);
+                    } catch {}
+                    return origSetHeader.call(this, k, v);
+                };
+            }
+        } catch {}
+    }
+
+    function uninstallNet() {
+        try { if (origFetch) { global.fetch = origFetch; origFetch = null; } } catch {}
+        try { if (origSetHeader) { XMLHttpRequest.prototype.setRequestHeader = origSetHeader; origSetHeader = null; } } catch {}
+    }
+
     function applySpoof() {
         if (unpatchs.spoof) return;
         const list = [];
@@ -254,9 +306,7 @@
         if (sp) list.push(vendetta.patcher.after("getSuperProperties", sp, (a, p) => spoofProps(p)));
 
         const sp64 = vendetta.metro.findByProps("getSuperPropertiesBase64");
-        if (sp64) list.push(vendetta.patcher.after("getSuperPropertiesBase64", sp64, (a, b64) => {
-            try { return b64enc(JSON.stringify(spoofProps(JSON.parse(b64dec(b64))))); } catch { return b64; }
-        }));
+        if (sp64) list.push(vendetta.patcher.after("getSuperPropertiesBase64", sp64, (a, b64) => patchB64(b64)));
 
         all("IS_IOS").forEach((m) => {
             if (typeof m.IS_IOS !== "boolean") return;
@@ -289,11 +339,7 @@
             });
         });
 
-        all("getUserAgent").forEach((m) => {
-            if (typeof m.getUserAgent === "function")
-                list.push(vendetta.patcher.after("getUserAgent", m, (a, ua) =>
-                    typeof ua === "string" ? ua.replace(/iOS/g, "Android").replace(/iPhone|iPad/g, "Pixel") : ua));
-        });
+        installNet();
 
         diag.spoof = list.length;
         unpatchs.spoof = () => list.forEach((u) => { try { u && u(); } catch {} });
@@ -302,6 +348,7 @@
     function removeSpoof() {
         if (unpatchs.spoof) unpatchs.spoof();
         unpatchs.spoof = null;
+        uninstallNet();
     }
 
     const React = vendetta.metro.common.React;
@@ -332,6 +379,7 @@
             try { if (storage.patch) applyPatch(); } catch (e) { log("patch: " + e); }
             try { if (storage.spoof) applySpoof(); } catch (e) { log("spoof: " + e); }
             try { if (storage.guild) applyGuild(); } catch (e) { log("guild: " + e); }
+            try { vendetta.ui.unpatchs && null; } catch {}
             try { vendetta.ui.toasts.showToast("AgeBypass " + diagLine()); } catch {}
         },
         onUnload() { removePatch(); removeSpoof(); removeGuild(); },
