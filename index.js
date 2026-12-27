@@ -5,8 +5,7 @@
     if (storage.guild === undefined) storage.guild = true;
 
     const unpatchs = { patch: null, spoof: null, guild: null };
-    const diag = { patch: 0, guild: 0, spoof: 0, plat: 0, hdr: 0, names: [] };
-    const originals = new Map();
+    const diag = { patch: 0, guild: 0, spoof: 0, plat: 0, hdr: 0, json: 0 };
     const copies = new Map();
     const readyCopies = new WeakMap();
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
@@ -54,7 +53,7 @@
     }
 
     function diagLine() {
-        return "patch " + diag.patch + " · objets " + diag.guild + " · spoof " + diag.spoof + " · plat " + diag.plat + " · hdr " + diag.hdr;
+        return "objets " + diag.guild + " · json " + diag.json + " · spoof " + diag.spoof + " · hdr " + diag.hdr;
     }
 
     function setProp(o, k, v) {
@@ -68,11 +67,14 @@
         if (!o || typeof o !== "object" || !o.id) return o;
         const hasN = "nsfw" in o;
         const hasL = "nsfwLevel" in o;
-        if (!hasN && !hasL) return o;
-        if (o.nsfw === false && (!hasL || o.nsfwLevel === 0)) return o;
-        if (!originals.has(o)) originals.set(o, { nsfw: o.nsfw, nsfwLevel: o.nsfwLevel, hasN: hasN, hasL: hasL });
+        const hasS = "nsfw_level" in o;
+        if (!hasN && !hasL && !hasS) return o;
+        if (o.nsfw === false && o.nsfwLevel === 0 && o.nsfw_level === 0) return o;
+
         if (hasN) setProp(o, "nsfw", false);
         if (hasL) setProp(o, "nsfwLevel", 0);
+        if (hasS) setProp(o, "nsfw_level", 0);
+
         if (o.nsfw === false || !hasN) return o;
 
         let c = copies.get(o.id);
@@ -81,8 +83,9 @@
             copies.set(o.id, c);
         }
         try { Object.assign(c, o); } catch {}
-        if (hasN) c.nsfw = false;
+        c.nsfw = false;
         if (hasL) c.nsfwLevel = 0;
+        if (hasS) c.nsfw_level = 0;
         return c;
     }
 
@@ -90,6 +93,19 @@
         if (!map) return map;
         for (const k in map) relax(map[k]);
         return map;
+    }
+
+    function deepRelax(root) {
+        const seen = new Set();
+        const walk = (o, d) => {
+            if (!o || typeof o !== "object" || d > 6 || seen.has(o)) return;
+            seen.add(o);
+            if (Array.isArray(o)) { for (let i = 0; i < o.length; i++) walk(o[i], d + 1); return; }
+            if ("nsfw" in o || "nsfwLevel" in o || "nsfw_level" in o) relax(o);
+            for (const k in o) walk(o[k], d + 1);
+        };
+        walk(root, 0);
+        return root;
     }
 
     function forceReady(res) {
@@ -109,124 +125,11 @@
         try { props.os = "Android"; props.os_version = "34"; props.browser = "Discord Android"; } catch {}
         return props;
     }
-
     function patchB64(b64) {
         try { return b64enc(JSON.stringify(spoofProps(JSON.parse(b64dec(b64))))); } catch { return b64; }
     }
-
     function fixUa(ua) {
         return typeof ua === "string" ? ua.replace(/iOS/g, "Android").replace(/iPhone|iPad/g, "Pixel") : ua;
-    }
-
-    function apiBase() {
-        try { const m = vendetta.metro.findByProps("getAPIBaseURL"); return m && m.getAPIBaseURL ? m.getAPIBaseURL() : null; } catch { return null; }
-    }
-    function getToken() {
-        try { const m = vendetta.metro.findByProps("getToken"); return m && m.getToken ? m.getToken() : null; } catch { return null; }
-    }
-    function spHeader() {
-        try {
-            const m = vendetta.metro.findByProps("getSuperPropertiesBase64");
-            const b = m && m.getSuperPropertiesBase64 ? m.getSuperPropertiesBase64() : null;
-            return b ? patchB64(b) : null;
-        } catch { return null; }
-    }
-
-    function cmpId(a, b) {
-        const x = String(a.id), y = String(b.id);
-        return x.length - y.length || (x < y ? -1 : x > y ? 1 : 0);
-    }
-
-    function oldestId(MS2, cid) {
-        try {
-            const rec = MS2 && MS2.getMessages(cid);
-            const arr = rec && rec.messages;
-            const list = arr && (typeof arr.toArray === "function" ? arr.toArray() : (Array.isArray(arr) ? arr : []));
-            if (list && list.length) return list[0].id;
-        } catch {}
-        return null;
-    }
-
-    async function loadHistory(cid, rounds) {
-        const MS2 = vendetta.metro.findByStoreName("MessageStore");
-        const fd = vendetta.metro.common.FluxDispatcher;
-        for (let n = 0; n < rounds; n++) {
-            await new Promise((r) => setTimeout(r, n === 0 ? 900 : 1100));
-            const before = oldestId(MS2, cid);
-            let got = 0;
-            let why = "";
-            try {
-                const base = apiBase();
-                const token = getToken();
-                if (!base) throw new Error("no-base");
-                if (!token) throw new Error("no-token");
-                const url = base + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
-                const res = await fetch(url, {
-                    headers: {
-                        Authorization: token,
-                        "X-Super-Properties": spHeader() || "",
-                        "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
-                        Accept: "*/*"
-                    }
-                });
-                if (!res.ok) throw new Error("http" + res.status);
-                const data = await res.json();
-                if (Array.isArray(data)) {
-                    got = data.length;
-                    if (got && fd) {
-                        data.sort(cmpId);
-                        fd.dispatch({
-                            type: "LOAD_MESSAGES_SUCCESS",
-                            channelId: cid,
-                            messages: data,
-                            isBefore: true,
-                            isAfter: false,
-                            hasMoreBefore: got >= 50,
-                            hasMoreAfter: false,
-                            limit: 50,
-                            jump: null
-                        });
-                    }
-                } else why = "notarray";
-            } catch (e) {
-                why = String((e && e.message) || e);
-                log("raw: " + why);
-                const MA = vendetta.metro.findByProps("fetchMessages");
-                try { if (MA && MA.fetchMessages) MA.fetchMessages({ channelId: cid, ...(before ? { before: before } : {}) }); } catch {}
-            }
-            try { vendetta.ui.toasts.showToast("hist " + n + " " + got + " " + why); } catch {}
-            if (got > 0 && got < 50) break;
-        }
-    }
-                    });
-                    if (!res.ok) throw new Error("http " + res.status);
-                    const data = await res.json();
-                    if (Array.isArray(data)) {
-                        got = data.length;
-                        if (got && fd) {
-                            data.sort(cmpId);
-                            fd.dispatch({
-                                type: "LOAD_MESSAGES_SUCCESS",
-                                channelId: cid,
-                                messages: data,
-                                isBefore: true,
-                                isAfter: false,
-                                hasMoreBefore: got >= 50,
-                                hasMoreAfter: false,
-                                limit: 50,
-                                jump: null
-                            });
-                        }
-                    }
-                } else throw new Error("api/token manquant");
-            } catch (e) {
-                log("raw: " + e);
-                const MA = vendetta.metro.findByProps("fetchMessages");
-                try { if (MA && MA.fetchMessages) MA.fetchMessages({ channelId: cid, ...(before ? { before: before } : {}) }); } catch {}
-            }
-            try { vendetta.ui.toasts.showToast("hist " + n + " → " + got); } catch {}
-            if (got > 0 && got < 50) break;
-        }
     }
 
     function forceFlag(args, user) {
@@ -249,15 +152,19 @@
         const fd = vendetta.metro.common.FluxDispatcher;
         if (fd) {
             list.push(vendetta.patcher.instead("dispatch", fd, (args, orig) => {
-                const res = orig.apply(null, args);
                 try {
-                    const t = args[0] && args[0].type;
-                    if (t === "READY" || t === "CURRENT_USER_UPDATE" || t === "USER_UPDATE") {
-                        const u = UserStore.getCurrentUser();
-                        if (u) u.nsfwAllowed = true;
+                    const e = args[0];
+                    if (e) {
+                        const t = e.type;
+                        if (t === "READY" || t === "GUILD_CREATE" || t === "CHANNEL_CREATE" || t === "CHANNEL_UPDATE")
+                            deepRelax(e);
+                        if (t === "READY" || t === "CURRENT_USER_UPDATE" || t === "USER_UPDATE") {
+                            const u = UserStore.getCurrentUser();
+                            if (u) u.nsfwAllowed = true;
+                        }
                     }
                 } catch {}
-                return res;
+                return orig.apply(null, args);
             }));
         }
         diag.patch = list.length;
@@ -302,42 +209,13 @@
         if (MS && typeof MS.getMessages === "function")
             list.push(vendetta.patcher.after("getMessages", MS, (a, res) => forceReady(res)));
 
-        const fd2 = vendetta.metro.common.FluxDispatcher;
-        if (fd2) {
-            list.push(vendetta.patcher.after("dispatch", fd2, (args) => {
-                try {
-                    const e = args[0];
-                    if (!e || e.type !== "CHANNEL_SELECT" || !e.channelId) return;
-                    loadHistory(e.channelId, 8);
-                } catch {}
-            }));
-        }
-
         diag.guild = list.length;
-
-        try {
-            vendetta.metro.findAll((exp) => {
-                const c = exp && (exp.default !== undefined ? exp.default : exp);
-                const n = c && (c.displayName || c.name);
-                if (typeof n === "string" && /age|nsfw|restrict/i.test(n) && diag.names.indexOf(n) === -1)
-                    diag.names.push(n);
-                return false;
-            });
-        } catch (e) { log("scan: " + e); }
-
         unpatchs.guild = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
 
     function removeGuild() {
         if (unpatchs.guild) unpatchs.guild();
         unpatchs.guild = null;
-        originals.forEach((v, o) => {
-            try {
-                if (v.hasN) setProp(o, "nsfw", v.nsfw);
-                if (v.hasL) setProp(o, "nsfwLevel", v.nsfwLevel);
-            } catch {}
-        });
-        originals.clear();
         copies.clear();
     }
 
@@ -361,7 +239,26 @@
                             if (ua) set("User-Agent", fixUa(ua));
                         }
                     } catch {}
-                    return origFetch.apply(this, arguments);
+
+                    const url = typeof input === "string" ? input : (input && input.url) || "";
+                    const out = origFetch.apply(this, arguments);
+                    if (!/\/channels\/|\/guilds\//.test(url)) return out;
+
+                    return out.then((res) => {
+                        try {
+                            if (!res || !res.ok || typeof res.clone !== "function") return res;
+                            return res.clone().json().then((data) => {
+                                if (!data || typeof data !== "object") return res;
+                                deepRelax(data);
+                                diag.json++;
+                                return new Response(JSON.stringify(data), {
+                                    status: res.status,
+                                    statusText: res.statusText,
+                                    headers: res.headers
+                                });
+                            }).catch(() => res);
+                        } catch { return res; }
+                    });
                 };
             }
         } catch {}
@@ -407,7 +304,7 @@
         const Platform = vendetta.metro.common.ReactNative.Platform;
         if (Platform) {
             const prevOS = Platform.OS;
-            try { Platform.OS = "android"; diag.plat++; } catch {}
+            try { Platform.OS = "android"; } catch {}
             const prevSelect = Platform.select;
             try {
                 Platform.select = (o) => {
@@ -428,7 +325,6 @@
         });
 
         installNet();
-
         diag.spoof = list.length;
         unpatchs.spoof = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
@@ -454,11 +350,10 @@
         const s = vendetta.storage.useProxy(storage);
         return h(RN.ScrollView, { style: { flex: 1, padding: 16 } },
             h(RN.Text, { style: { color: "white", fontSize: 20, fontWeight: "700", marginBottom: 4 } }, "Age Bypass"),
-            h(RN.Text, { style: { color: "#4ade80", fontSize: 12, marginBottom: 10 } }, diagLine()),
-            h(RN.Text, { style: { color: "#aaa", fontSize: 11, marginBottom: 16 } }, diag.names.join(" · ") || "aucun nom trouvé"),
+            h(RN.Text, { style: { color: "#4ade80", fontSize: 12, marginBottom: 16 } }, diagLine()),
             row("Forcer nsfwAllowed", s.patch, (v) => { s.patch = v; v ? applyPatch() : removePatch(); }),
-            row("Spoof plateforme Android", s.spoof, (v) => { s.spoof = v; v ? applySpoof() : removeSpoof(); }),
-            row("Déguiser serveurs + salons", s.guild, (v) => { s.guild = v; v ? applyGuild() : removeGuild(); })
+            row("Spoof + nettoyage réseau", s.spoof, (v) => { s.spoof = v; v ? applySpoof() : removeSpoof(); }),
+            row("Neutraliser nsfw (stores)", s.guild, (v) => { s.guild = v; v ? applyGuild() : removeGuild(); })
         );
     };
 
