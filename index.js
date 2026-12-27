@@ -104,27 +104,97 @@
         return c;
     }
 
-    function loadHistory(cid, rounds) {
+    function spoofProps(props) {
+        if (!props || typeof props !== "object") return props;
+        try { props.os = "Android"; props.os_version = "34"; props.browser = "Discord Android"; } catch {}
+        return props;
+    }
+
+    function patchB64(b64) {
+        try { return b64enc(JSON.stringify(spoofProps(JSON.parse(b64dec(b64))))); } catch { return b64; }
+    }
+
+    function fixUa(ua) {
+        return typeof ua === "string" ? ua.replace(/iOS/g, "Android").replace(/iPhone|iPad/g, "Pixel") : ua;
+    }
+
+    function apiBase() {
+        try { const m = vendetta.metro.findByProps("getAPIBaseURL"); return m && m.getAPIBaseURL ? m.getAPIBaseURL() : null; } catch { return null; }
+    }
+    function getToken() {
+        try { const m = vendetta.metro.findByProps("getToken"); return m && m.getToken ? m.getToken() : null; } catch { return null; }
+    }
+    function spHeader() {
+        try {
+            const m = vendetta.metro.findByProps("getSuperPropertiesBase64");
+            const b = m && m.getSuperPropertiesBase64 ? m.getSuperPropertiesBase64() : null;
+            return b ? patchB64(b) : null;
+        } catch { return null; }
+    }
+
+    function cmpId(a, b) {
+        const x = String(a.id), y = String(b.id);
+        return x.length - y.length || (x < y ? -1 : x > y ? 1 : 0);
+    }
+
+    function oldestId(MS2, cid) {
+        try {
+            const rec = MS2 && MS2.getMessages(cid);
+            const arr = rec && rec.messages;
+            const list = arr && (typeof arr.toArray === "function" ? arr.toArray() : (Array.isArray(arr) ? arr : []));
+            if (list && list.length) return list[0].id;
+        } catch {}
+        return null;
+    }
+
+    async function loadHistory(cid, rounds) {
         const MS2 = vendetta.metro.findByStoreName("MessageStore");
-        const MA = vendetta.metro.findByProps("fetchMessages");
-        if (!MA || typeof MA.fetchMessages !== "function") return;
-        let n = 0;
-        const step = () => {
-            n++;
-            let oldest = null;
+        const fd = vendetta.metro.common.FluxDispatcher;
+        for (let n = 0; n < rounds; n++) {
+            await new Promise((r) => setTimeout(r, n === 0 ? 900 : 1100));
+            const before = oldestId(MS2, cid);
+            let got = 0;
             try {
-                const rec = MS2 && MS2.getMessages(cid);
-                const arr = rec && rec.messages;
-                const list = arr && (typeof arr.toArray === "function" ? arr.toArray() : (Array.isArray(arr) ? arr : []));
-                if (list && list.length) oldest = list[0];
-            } catch {}
-            try {
-                if (oldest && oldest.id) MA.fetchMessages({ channelId: cid, before: oldest.id, limit: 50 });
-                else MA.fetchMessages({ channelId: cid, limit: 50 });
-            } catch {}
-            if (n < rounds) setTimeout(step, 1000);
-        };
-        setTimeout(step, 800);
+                const base = apiBase();
+                const token = getToken();
+                if (base && token) {
+                    const url = base + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
+                    const res = await fetch(url, {
+                        headers: {
+                            Authorization: token,
+                            "X-Super-Properties": spHeader() || "",
+                            "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
+                            Accept: "*/*"
+                        }
+                    });
+                    if (!res.ok) throw new Error("http " + res.status);
+                    const data = await res.json();
+                    if (Array.isArray(data)) {
+                        got = data.length;
+                        if (got && fd) {
+                            data.sort(cmpId);
+                            fd.dispatch({
+                                type: "LOAD_MESSAGES_SUCCESS",
+                                channelId: cid,
+                                messages: data,
+                                isBefore: true,
+                                isAfter: false,
+                                hasMoreBefore: got >= 50,
+                                hasMoreAfter: false,
+                                limit: 50,
+                                jump: null
+                            });
+                        }
+                    }
+                } else throw new Error("api/token manquant");
+            } catch (e) {
+                log("raw: " + e);
+                const MA = vendetta.metro.findByProps("fetchMessages");
+                try { if (MA && MA.fetchMessages) MA.fetchMessages({ channelId: cid, ...(before ? { before: before } : {}) }); } catch {}
+            }
+            try { vendetta.ui.toasts.showToast("hist " + n + " → " + got); } catch {}
+            if (got > 0 && got < 50) break;
+        }
     }
 
     function forceFlag(args, user) {
@@ -237,20 +307,6 @@
         });
         originals.clear();
         copies.clear();
-    }
-
-    function spoofProps(props) {
-        if (!props || typeof props !== "object") return props;
-        try { props.os = "Android"; props.os_version = "34"; props.browser = "Discord Android"; } catch {}
-        return props;
-    }
-
-    function patchB64(b64) {
-        try { return b64enc(JSON.stringify(spoofProps(JSON.parse(b64dec(b64))))); } catch { return b64; }
-    }
-
-    function fixUa(ua) {
-        return typeof ua === "string" ? ua.replace(/iOS/g, "Android").replace(/iPhone|iPad/g, "Pixel") : ua;
     }
 
     let origFetch = null;
@@ -379,7 +435,6 @@
             try { if (storage.patch) applyPatch(); } catch (e) { log("patch: " + e); }
             try { if (storage.spoof) applySpoof(); } catch (e) { log("spoof: " + e); }
             try { if (storage.guild) applyGuild(); } catch (e) { log("guild: " + e); }
-            try { vendetta.ui.unpatchs && null; } catch {}
             try { vendetta.ui.toasts.showToast("AgeBypass " + diagLine()); } catch {}
         },
         onUnload() { removePatch(); removeSpoof(); removeGuild(); },
