@@ -7,9 +7,12 @@
     const unpatchs = { patch: null, spoof: null, guild: null };
     const diag = { patch: 0, guild: 0, spoof: 0, plat: 0, names: [] };
     const originals = new Map();
+    const copies = new Map();
+    const readyCopies = new WeakMap();
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
     const all = (prop) => { try { return (vendetta.metro.findByPropsAll(prop) || []).filter(Boolean); } catch { return []; } };
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     function utf8Bytes(s) {
         const o = [];
         for (let i = 0; i < s.length; i++) {
@@ -49,6 +52,7 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         }
         return out;
     }
+
     function diagLine() {
         return "patch " + diag.patch + " · objets " + diag.guild + " · spoof " + diag.spoof + " · plat " + diag.plat;
     }
@@ -69,13 +73,35 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         if (!originals.has(o)) originals.set(o, { nsfw: o.nsfw, nsfwLevel: o.nsfwLevel, hasN: hasN, hasL: hasL });
         if (hasN) setProp(o, "nsfw", false);
         if (hasL) setProp(o, "nsfwLevel", 0);
-        return o;
+        if (o.nsfw === false || !hasN) return o;
+
+        let c = copies.get(o.id);
+        if (!c) {
+            try { c = Object.create(Object.getPrototypeOf(o) || Object.prototype); } catch { c = {}; }
+            copies.set(o.id, c);
+        }
+        try { Object.assign(c, o); } catch {}
+        if (hasN) c.nsfw = false;
+        if (hasL) c.nsfwLevel = 0;
+        return c;
     }
 
     function relaxAll(map) {
         if (!map) return map;
         for (const k in map) relax(map[k]);
         return map;
+    }
+
+    function forceReady(res) {
+        if (!res || typeof res !== "object") return res;
+        try { res.ready = true; res.loading = false; } catch {}
+        if (res.ready === true) return res;
+        let c = readyCopies.get(res);
+        if (!c) {
+            try { c = Object.assign({}, res, { ready: true, loading: false }); } catch { c = res; }
+            readyCopies.set(res, c);
+        }
+        return c;
     }
 
     function forceFlag(args, user) {
@@ -147,8 +173,10 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             });
         });
 
-        diag.guild = list.length;
-        
+        const MS = vendetta.metro.findByStoreName("MessageStore");
+        if (MS && typeof MS.getMessages === "function")
+            list.push(vendetta.patcher.after("getMessages", MS, (a, res) => forceReady(res)));
+
         const MA = vendetta.metro.findByProps("fetchMessages");
         const fd2 = vendetta.metro.common.FluxDispatcher;
         if (MA && fd2 && typeof MA.fetchMessages === "function") {
@@ -166,6 +194,8 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
                 } catch {}
             }));
         }
+
+        diag.guild = list.length;
 
         try {
             vendetta.metro.findAll((exp) => {
@@ -190,6 +220,7 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             } catch {}
         });
         originals.clear();
+        copies.clear();
     }
 
     function spoofProps(props) {
@@ -239,6 +270,12 @@ const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             all(fn).forEach((m) => {
                 if (typeof m[fn] === "function") list.push(vendetta.patcher.after(fn, m, () => "android"));
             });
+        });
+
+        all("getUserAgent").forEach((m) => {
+            if (typeof m.getUserAgent === "function")
+                list.push(vendetta.patcher.after("getUserAgent", m, (a, ua) =>
+                    typeof ua === "string" ? ua.replace(/iOS/g, "Android").replace(/iPhone|iPad/g, "Pixel") : ua));
         });
 
         diag.spoof = list.length;
