@@ -10,6 +10,7 @@
     const protoDone = new WeakSet();
     const protoUnpatch = [];
     let capturedAuth = null;
+    let capturedHeaders = null;
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -66,6 +67,23 @@
             if (!p.length) p.push(JSON.stringify(e).slice(0, 160));
             return p.join(" | ");
         } catch { return String(e); }
+    }
+
+    function snapshot(hd) {
+        try {
+            const out = {};
+            if (!hd) return null;
+            if (typeof hd.forEach === "function") {
+                hd.forEach((v, k) => { out[k] = v; });
+                return out;
+            }
+            if (Array.isArray(hd)) {
+                hd.forEach((p) => { if (p && p[0]) out[p[0]] = p[1]; });
+                return out;
+            }
+            for (const k in hd) out[k] = hd[k];
+            return out;
+        } catch { return null; }
     }
 
     function setProp(o, k, v) {
@@ -185,14 +203,17 @@
             if (!capturedAuth) return { got: 0, why: "auth pas capturée" };
             const base = apiBase() || "https://discord.com/api/v9";
             const url = base + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
-            const res = await fetch(url, {
-                headers: {
-                    Authorization: capturedAuth,
-                    "X-Super-Properties": spHeader() || "",
-                    "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
-                    Accept: "*/*"
-                }
-            });
+
+            const headers = {};
+            const src = capturedHeaders || {};
+            for (const k in src) if (String(k).toLowerCase() !== "authorization") headers[k] = src[k];
+            headers.Authorization = capturedAuth;
+            if (unpatchs.spoof) {
+                const sp = spHeader();
+                if (sp) headers["X-Super-Properties"] = sp;
+            }
+
+            const res = await fetch(url, { headers });
             if (!res.ok) return { got: 0, why: "HTTP " + res.status };
             const data = await res.json();
             if (!Array.isArray(data)) return { got: 0, why: "réponse non tableau" };
@@ -215,8 +236,8 @@
 
             let r = await attempt(cid, before);
 
-            if (r.got === 0 && /401|403/.test(r.why)) {
-                try { applySpoof(); auto = true; } catch {}
+            if (r.got === 0 && /401|403/.test(r.why) && !auto) {
+                try { if (!unpatchs.spoof) applySpoof(); auto = true; } catch (e) { last = "spoof: " + detail(e); }
                 await sleep(300);
                 r = await attempt(cid, before);
             }
@@ -244,9 +265,10 @@
         try {
             vendetta.metro.common.ReactNative.Alert.alert(
                 "AgeBypass",
-                "auth: " + (capturedAuth ? "capturée (" + capturedAuth.length + " car.)" : "absente") +
+                "hdr: " + (capturedHeaders ? Object.keys(capturedHeaders).length : 0) +
+                "\nauth: " + (capturedAuth ? capturedAuth.length + " car." : "absente") +
                 "\nauto-spoof: " + (auto ? "oui" : "non") +
-                "\nrésultat: " + last + "\ntotal: " + total + "\nproto: " + protoUnpatch.length
+                "\nrésultat: " + last + "\ntotal: " + total
             );
         } catch (e) { log("alert: " + e); }
     }
@@ -358,21 +380,30 @@
                 origFetch = global.fetch;
                 global.fetch = function (input, init) {
                     try {
-                        if (init && init.headers) {
+                        const url = typeof input === "string" ? input : (input && input.url) || "";
+                        if (init && init.headers && /discord\.com\/api\//.test(url)) {
+                            const snap = snapshot(init.headers);
+                            if (snap) {
+                                for (const k in snap) {
+                                    if (String(k).toLowerCase() === "authorization") {
+                                        const v = snap[k];
+                                        if (typeof v === "string" && v.length > 20) {
+                                            capturedAuth = v;
+                                            capturedHeaders = snap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (init && init.headers && unpatchs.spoof) {
                             const hd = init.headers;
                             const isH = typeof hd.get === "function";
                             const get = (k) => (isH ? hd.get(k) : hd[k]);
                             const set = (k, v) => { if (isH) hd.set(k, v); else hd[k] = v; };
-
-                            const auth = get("Authorization") || get("authorization");
-                            if (typeof auth === "string" && auth.length > 20) capturedAuth = auth;
-
-                            if (unpatchs.spoof) {
-                                const sp = get("X-Super-Properties");
-                                if (sp) set("X-Super-Properties", patchB64(sp));
-                                const ua = get("User-Agent");
-                                if (ua) set("User-Agent", fixUa(ua));
-                            }
+                            const sp = get("X-Super-Properties");
+                            if (sp) set("X-Super-Properties", patchB64(sp));
+                            const ua = get("User-Agent");
+                            if (ua) set("User-Agent", fixUa(ua));
                         }
                     } catch {}
                     return origFetch.apply(this, arguments);
