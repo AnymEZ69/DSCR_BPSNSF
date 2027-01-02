@@ -11,6 +11,7 @@
     const protoUnpatch = [];
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
     const all = (prop) => { try { return (vendetta.metro.findByPropsAll(prop) || []).filter(Boolean); } catch { return []; } };
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     function utf8Bytes(s) {
@@ -141,11 +142,14 @@
         return typeof ua === "string" ? ua.replace(/iOS/g, "Android").replace(/iPhone|iPad/g, "Pixel") : ua;
     }
 
+    function httpMod() {
+        try {
+            const m = vendetta.metro.findByProps("getAPIBaseURL", "get");
+            return m && typeof m.get === "function" ? m : null;
+        } catch { return null; }
+    }
     function apiBase() {
         try { const m = vendetta.metro.findByProps("getAPIBaseURL"); return m && m.getAPIBaseURL ? m.getAPIBaseURL() : null; } catch { return null; }
-    }
-    function getToken() {
-        try { const m = vendetta.metro.findByProps("getToken"); return m && m.getToken ? m.getToken() : null; } catch { return null; }
     }
     function spHeader() {
         try {
@@ -153,6 +157,19 @@
             const b = m && m.getSuperPropertiesBase64 ? m.getSuperPropertiesBase64() : null;
             return b ? patchB64(b) : null;
         } catch { return null; }
+    }
+    async function resolveToken() {
+        const pairs = [];
+        try { const m = vendetta.metro.findByProps("getToken"); if (m && typeof m.getToken === "function") pairs.push([m, m.getToken]); } catch {}
+        try { const s = vendetta.metro.findByStoreName("AuthenticationStore"); if (s && typeof s.getToken === "function") pairs.push([s, s.getToken]); } catch {}
+        for (const pair of pairs) {
+            try {
+                let v = await pair[1].call(pair[0]);
+                if (v && typeof v === "object" && typeof v.token === "string") v = v.token;
+                if (typeof v === "string" && v.length > 20) return v;
+            } catch {}
+        }
+        return null;
     }
     function cmpId(a, b) {
         const x = String(a.id), y = String(b.id);
@@ -171,30 +188,43 @@
     async function loadHistory(cid, rounds) {
         const MS2 = vendetta.metro.findByStoreName("MessageStore");
         const fd = vendetta.metro.common.FluxDispatcher;
+        const HTTP = httpMod();
         const base = apiBase();
-        const token = getToken();
         let last = "départ";
         let total = 0;
+        let via = "-";
 
         for (let n = 0; n < rounds; n++) {
-            await new Promise((r) => setTimeout(r, 1000));
+            await sleep(1000);
             const before = oldestId(MS2, cid);
             let got = 0;
             let why = "";
             try {
-                if (!base) throw new Error("base introuvable");
-                if (!token) throw new Error("token introuvable");
-                const url = base + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
-                const res = await fetch(url, {
-                    headers: {
-                        Authorization: token,
-                        "X-Super-Properties": spHeader() || "",
-                        "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
-                        Accept: "*/*"
-                    }
-                });
-                if (!res.ok) throw new Error("HTTP " + res.status);
-                const data = await res.json();
+                let data = null;
+
+                if (HTTP) {
+                    via = "http";
+                    data = await HTTP.get({
+                        url: "/channels/" + cid + "/messages",
+                        query: before ? { limit: 50, before: before } : { limit: 50 }
+                    });
+                } else {
+                    via = "fetch";
+                    const token = await resolveToken();
+                    if (!token) throw new Error("token introuvable");
+                    const url = (base || "https://discord.com/api/v9") + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
+                    const res = await fetch(url, {
+                        headers: {
+                            Authorization: token,
+                            "X-Super-Properties": spHeader() || "",
+                            "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
+                            Accept: "*/*"
+                        }
+                    });
+                    if (!res.ok) throw new Error("HTTP " + res.status);
+                    data = await res.json();
+                }
+
                 if (Array.isArray(data)) {
                     got = data.length;
                     if (got && fd) {
@@ -224,7 +254,7 @@
         try {
             vendetta.metro.common.ReactNative.Alert.alert(
                 "AgeBypass",
-                "base: " + (base || "aucune") + "\ntoken: " + (token ? "oui" : "non") + "\nrésultat: " + last + "\ntotal: " + total + "\nproto: " + protoUnpatch.length
+                "via: " + via + "\nbase: " + (base || "aucune") + "\nrésultat: " + last + "\ntotal: " + total + "\nproto: " + protoUnpatch.length
             );
         } catch (e) { log("alert: " + e); }
     }
@@ -347,25 +377,7 @@
                             if (ua) set("User-Agent", fixUa(ua));
                         }
                     } catch {}
-
-                    const url = typeof input === "string" ? input : (input && input.url) || "";
-                    const out = origFetch.apply(this, arguments);
-                    if (!/\/channels\/|\/guilds\//.test(url)) return out;
-
-                    return out.then((res) => {
-                        try {
-                            if (!res || !res.ok || typeof res.clone !== "function") return res;
-                            return res.clone().json().then((data) => {
-                                if (!data || typeof data !== "object") return res;
-                                deepRelax(data);
-                                return new Response(JSON.stringify(data), {
-                                    status: res.status,
-                                    statusText: res.statusText,
-                                    headers: res.headers
-                                });
-                            }).catch(() => res);
-                        } catch { return res; }
-                    });
+                    return origFetch.apply(this, arguments);
                 };
             }
         } catch {}
