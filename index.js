@@ -10,7 +10,6 @@
     const protoDone = new WeakSet();
     const protoUnpatch = [];
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
-    const all = (prop) => { try { return (vendetta.metro.findByPropsAll(prop) || []).filter(Boolean); } catch { return []; } };
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -52,6 +51,20 @@
             else { const cp = ((c & 7) << 18) | ((bytes[i++] & 63) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63); out += String.fromCodePoint(cp); }
         }
         return out;
+    }
+
+    function detail(e) {
+        try {
+            if (e == null) return "erreur nulle";
+            if (typeof e === "string") return e;
+            const p = [];
+            if (e.status) p.push("status " + e.status);
+            if (e.code) p.push("code " + e.code);
+            if (e.body) p.push(JSON.stringify(e.body).slice(0, 160));
+            if (typeof e.message === "string") p.push(e.message.slice(0, 120));
+            if (!p.length) p.push(JSON.stringify(e).slice(0, 160));
+            return p.join(" | ");
+        } catch { return String(e); }
     }
 
     function setProp(o, k, v) {
@@ -185,76 +198,85 @@
         return null;
     }
 
+    async function attempt(cid, before, mode, HTTP, base) {
+        try {
+            let data = null;
+            if (mode === "http" && HTTP) {
+                data = await HTTP.get({
+                    url: "/channels/" + cid + "/messages",
+                    query: before ? { limit: 50, before: before } : { limit: 50 }
+                });
+            } else {
+                const token = await resolveToken();
+                if (!token) return { got: 0, why: "token introuvable" };
+                const url = (base || "https://discord.com/api/v9") + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
+                const res = await fetch(url, {
+                    headers: {
+                        Authorization: token,
+                        "X-Super-Properties": spHeader() || "",
+                        "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
+                        Accept: "*/*"
+                    }
+                });
+                if (!res.ok) return { got: 0, why: "HTTP " + res.status };
+                data = await res.json();
+            }
+            if (!Array.isArray(data)) return { got: 0, why: "réponse non tableau" };
+            return { got: data.length, data: data };
+        } catch (e) {
+            return { got: 0, why: detail(e) };
+        }
+    }
+
     async function loadHistory(cid, rounds) {
         const MS2 = vendetta.metro.findByStoreName("MessageStore");
         const fd = vendetta.metro.common.FluxDispatcher;
         const HTTP = httpMod();
         const base = apiBase();
+        const mode = HTTP ? "http" : "fetch";
         let last = "départ";
         let total = 0;
-        let via = "-";
+        let auto = false;
 
         for (let n = 0; n < rounds; n++) {
             await sleep(1000);
             const before = oldestId(MS2, cid);
-            let got = 0;
-            let why = "";
-            try {
-                let data = null;
 
-                if (HTTP) {
-                    via = "http";
-                    data = await HTTP.get({
-                        url: "/channels/" + cid + "/messages",
-                        query: before ? { limit: 50, before: before } : { limit: 50 }
-                    });
-                } else {
-                    via = "fetch";
-                    const token = await resolveToken();
-                    if (!token) throw new Error("token introuvable");
-                    const url = (base || "https://discord.com/api/v9") + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
-                    const res = await fetch(url, {
-                        headers: {
-                            Authorization: token,
-                            "X-Super-Properties": spHeader() || "",
-                            "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
-                            Accept: "*/*"
-                        }
-                    });
-                    if (!res.ok) throw new Error("HTTP " + res.status);
-                    data = await res.json();
+            let r = await attempt(cid, before, mode, HTTP, base);
+
+            if (r.got === 0 && /401|403/.test(r.why)) {
+                try { applySpoof(); auto = true; } catch {}
+                r = await attempt(cid, before, mode, HTTP, base);
+                if (r.got === 0) {
+                    const r2 = await attempt(cid, before, mode === "http" ? "fetch" : "http", HTTP, base);
+                    if (r2.got || r2.why) r = { got: r2.got, why: r.why + " (bis)", data: r2.data };
                 }
-
-                if (Array.isArray(data)) {
-                    got = data.length;
-                    if (got && fd) {
-                        data.sort(cmpId);
-                        fd.dispatch({
-                            type: "LOAD_MESSAGES_SUCCESS",
-                            channelId: cid,
-                            messages: data,
-                            isBefore: true,
-                            isAfter: false,
-                            hasMoreBefore: got >= 50,
-                            hasMoreAfter: false,
-                            limit: 50,
-                            jump: null
-                        });
-                    }
-                } else why = "réponse non tableau";
-            } catch (e) {
-                why = String((e && e.message) || e);
-                log("raw: " + why);
             }
-            last = got + (why ? " (" + why + ")" : "");
-            total += got;
-            if (got > 0 && got < 50) break;
+
+            if (r.got && fd) {
+                const data = r.data.slice().sort(cmpId);
+                fd.dispatch({
+                    type: "LOAD_MESSAGES_SUCCESS",
+                    channelId: cid,
+                    messages: data,
+                    isBefore: true,
+                    isAfter: false,
+                    hasMoreBefore: r.got >= 50,
+                    hasMoreAfter: false,
+                    limit: 50,
+                    jump: null
+                });
+            }
+
+            last = r.got + (r.why ? " (" + r.why + ")" : "");
+            total += r.got;
+            if (r.got > 0 && r.got < 50) break;
         }
 
         try {
             vendetta.metro.common.ReactNative.Alert.alert(
                 "AgeBypass",
-                "via: " + via + "\nbase: " + (base || "aucune") + "\nrésultat: " + last + "\ntotal: " + total + "\nproto: " + protoUnpatch.length
+                "via: " + mode + "\nauto-spoof: " + (auto ? "oui" : "non") + "\nrésultat: " + last + "\ntotal: " + total + "\nproto: " + protoUnpatch.length
             );
         } catch (e) { log("alert: " + e); }
     }
