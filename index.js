@@ -9,6 +9,7 @@
     const readyCopies = new WeakMap();
     const protoDone = new WeakSet();
     const protoUnpatch = [];
+    let capturedAuth = null;
     const log = (...a) => vendetta.logger.log("[AgeBypass]", ...a);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -155,12 +156,6 @@
         return typeof ua === "string" ? ua.replace(/iOS/g, "Android").replace(/iPhone|iPad/g, "Pixel") : ua;
     }
 
-    function httpMod() {
-        try {
-            const m = vendetta.metro.findByProps("getAPIBaseURL", "get");
-            return m && typeof m.get === "function" ? m : null;
-        } catch { return null; }
-    }
     function apiBase() {
         try { const m = vendetta.metro.findByProps("getAPIBaseURL"); return m && m.getAPIBaseURL ? m.getAPIBaseURL() : null; } catch { return null; }
     }
@@ -170,19 +165,6 @@
             const b = m && m.getSuperPropertiesBase64 ? m.getSuperPropertiesBase64() : null;
             return b ? patchB64(b) : null;
         } catch { return null; }
-    }
-    async function resolveToken() {
-        const pairs = [];
-        try { const m = vendetta.metro.findByProps("getToken"); if (m && typeof m.getToken === "function") pairs.push([m, m.getToken]); } catch {}
-        try { const s = vendetta.metro.findByStoreName("AuthenticationStore"); if (s && typeof s.getToken === "function") pairs.push([s, s.getToken]); } catch {}
-        for (const pair of pairs) {
-            try {
-                let v = await pair[1].call(pair[0]);
-                if (v && typeof v === "object" && typeof v.token === "string") v = v.token;
-                if (typeof v === "string" && v.length > 20) return v;
-            } catch {}
-        }
-        return null;
     }
     function cmpId(a, b) {
         const x = String(a.id), y = String(b.id);
@@ -198,29 +180,21 @@
         return null;
     }
 
-    async function attempt(cid, before, mode, HTTP, base) {
+    async function attempt(cid, before) {
         try {
-            let data = null;
-            if (mode === "http" && HTTP) {
-                data = await HTTP.get({
-                    url: "/channels/" + cid + "/messages",
-                    query: before ? { limit: 50, before: before } : { limit: 50 }
-                });
-            } else {
-                const token = await resolveToken();
-                if (!token) return { got: 0, why: "token introuvable" };
-                const url = (base || "https://discord.com/api/v9") + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
-                const res = await fetch(url, {
-                    headers: {
-                        Authorization: token,
-                        "X-Super-Properties": spHeader() || "",
-                        "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
-                        Accept: "*/*"
-                    }
-                });
-                if (!res.ok) return { got: 0, why: "HTTP " + res.status };
-                data = await res.json();
-            }
+            if (!capturedAuth) return { got: 0, why: "auth pas capturée" };
+            const base = apiBase() || "https://discord.com/api/v9";
+            const url = base + "/channels/" + cid + "/messages?limit=50" + (before ? "&before=" + before : "");
+            const res = await fetch(url, {
+                headers: {
+                    Authorization: capturedAuth,
+                    "X-Super-Properties": spHeader() || "",
+                    "User-Agent": "Discord-Android/300000 (Pixel 8; Android 14)",
+                    Accept: "*/*"
+                }
+            });
+            if (!res.ok) return { got: 0, why: "HTTP " + res.status };
+            const data = await res.json();
             if (!Array.isArray(data)) return { got: 0, why: "réponse non tableau" };
             return { got: data.length, data: data };
         } catch (e) {
@@ -231,9 +205,6 @@
     async function loadHistory(cid, rounds) {
         const MS2 = vendetta.metro.findByStoreName("MessageStore");
         const fd = vendetta.metro.common.FluxDispatcher;
-        const HTTP = httpMod();
-        const base = apiBase();
-        const mode = HTTP ? "http" : "fetch";
         let last = "départ";
         let total = 0;
         let auto = false;
@@ -242,15 +213,12 @@
             await sleep(1000);
             const before = oldestId(MS2, cid);
 
-            let r = await attempt(cid, before, mode, HTTP, base);
+            let r = await attempt(cid, before);
 
             if (r.got === 0 && /401|403/.test(r.why)) {
                 try { applySpoof(); auto = true; } catch {}
-                r = await attempt(cid, before, mode, HTTP, base);
-                if (r.got === 0) {
-                    const r2 = await attempt(cid, before, mode === "http" ? "fetch" : "http", HTTP, base);
-                    if (r2.got || r2.why) r = { got: r2.got, why: r.why + " (bis)", data: r2.data };
-                }
+                await sleep(300);
+                r = await attempt(cid, before);
             }
 
             if (r.got && fd) {
@@ -276,7 +244,9 @@
         try {
             vendetta.metro.common.ReactNative.Alert.alert(
                 "AgeBypass",
-                "via: " + mode + "\nauto-spoof: " + (auto ? "oui" : "non") + "\nrésultat: " + last + "\ntotal: " + total + "\nproto: " + protoUnpatch.length
+                "auth: " + (capturedAuth ? "capturée (" + capturedAuth.length + " car.)" : "absente") +
+                "\nauto-spoof: " + (auto ? "oui" : "non") +
+                "\nrésultat: " + last + "\ntotal: " + total + "\nproto: " + protoUnpatch.length
             );
         } catch (e) { log("alert: " + e); }
     }
@@ -393,10 +363,16 @@
                             const isH = typeof hd.get === "function";
                             const get = (k) => (isH ? hd.get(k) : hd[k]);
                             const set = (k, v) => { if (isH) hd.set(k, v); else hd[k] = v; };
-                            const sp = get("X-Super-Properties");
-                            if (sp) set("X-Super-Properties", patchB64(sp));
-                            const ua = get("User-Agent");
-                            if (ua) set("User-Agent", fixUa(ua));
+
+                            const auth = get("Authorization") || get("authorization");
+                            if (typeof auth === "string" && auth.length > 20) capturedAuth = auth;
+
+                            if (unpatchs.spoof) {
+                                const sp = get("X-Super-Properties");
+                                if (sp) set("X-Super-Properties", patchB64(sp));
+                                const ua = get("User-Agent");
+                                if (ua) set("User-Agent", fixUa(ua));
+                            }
                         }
                     } catch {}
                     return origFetch.apply(this, arguments);
@@ -410,8 +386,11 @@
                 XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
                     try {
                         const kk = String(k).toLowerCase();
-                        if (kk === "x-super-properties") v = patchB64(v);
-                        if (kk === "user-agent") v = fixUa(v);
+                        if (kk === "authorization" && typeof v === "string" && v.length > 20) capturedAuth = v;
+                        if (unpatchs.spoof) {
+                            if (kk === "x-super-properties") v = patchB64(v);
+                            if (kk === "user-agent") v = fixUa(v);
+                        }
                     } catch {}
                     return origSetHeader.call(this, k, v);
                 };
@@ -464,14 +443,12 @@
             });
         });
 
-        installNet();
         unpatchs.spoof = () => list.forEach((u) => { try { u && u(); } catch {} });
     }
 
     function removeSpoof() {
         if (unpatchs.spoof) unpatchs.spoof();
         unpatchs.spoof = null;
-        uninstallNet();
     }
 
     const React = vendetta.metro.common.React;
@@ -498,11 +475,12 @@
 
     return {
         onLoad() {
+            installNet();
             try { if (storage.patch) applyPatch(); } catch (e) { log("patch: " + e); }
             try { if (storage.guild) applyGuild(); } catch (e) { log("guild: " + e); }
             try { if (storage.spoof) applySpoof(); } catch (e) { log("spoof: " + e); }
         },
-        onUnload() { removePatch(); removeGuild(); removeSpoof(); },
+        onUnload() { removePatch(); removeGuild(); removeSpoof(); uninstallNet(); },
         settings: Settings
     };
 })()
